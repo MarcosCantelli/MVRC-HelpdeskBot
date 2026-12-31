@@ -7,6 +7,7 @@ from telegram.ext import (
     filters,
     ContextTypes,
 )
+import asyncio
 import requests
 import os
 from functools import partial
@@ -465,7 +466,7 @@ async def listar_chamados_status_admin(update, context, status=None):
 
 async def consultar_ticket_admin(update, context, ticket_code):
     try:
-        response = requests.get(f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
+        response = await asyncio.to_thread(requests.get, f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
         if response.status_code == 200:
             ticket = response.json()
 
@@ -518,7 +519,8 @@ async def gerenciar_ticket_admin(update, context, text):
 
 async def alterar_status_ticket(update, context, ticket_id, status):
     try:
-        response = requests.patch(
+        response = await asyncio.to_thread(
+            requests.patch,
             f"{API_URL}/ticket/{ticket_id}/status",
             json={"status": status, "admin": get_user_id(update)},
             timeout=HTTP_TIMEOUT
@@ -552,7 +554,8 @@ async def adicionar_observacao_admin(update, context, observacao):
         return
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_URL}/ticket/{ticket['id']}/note",
             json={"note": observacao, "admin": get_user_id(update), "author_label": "Suporte"},
             timeout=HTTP_TIMEOUT
@@ -611,7 +614,7 @@ async def listar_meus_chamados(update, context):
 
 async def consultar_ticket_usuario(update, context, ticket_code):
     try:
-        response = requests.get(f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
+        response = await asyncio.to_thread(requests.get, f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
         if response.status_code != 200:
             await update.message.reply_text("Ticket não encontrado.")
             return
@@ -651,7 +654,8 @@ async def adicionar_observacao_usuario(update, context, observacao):
         return
 
     try:
-        response = requests.post(
+        response = await asyncio.to_thread(
+            requests.post,
             f"{API_URL}/ticket/{ticket['id']}/note",
             json={
                 "chat_id": get_chat_id(update),
