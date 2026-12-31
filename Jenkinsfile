@@ -131,38 +131,23 @@ pipeline {
 
                 withSonarQubeEnv('SonarQube') {
 
-                    script {
+                    // Scanner via Docker (mesma imagem da shared-lib): traz o
+                    // Java que o servidor exige. Montado no mesmo caminho do
+                    // workspace para os caminhos do coverage.xml baterem.
+                    // Demais opções vêm do sonar-project.properties.
+                    sh '''
+                        set -e
 
-                        def scannerHome = tool 'SonarScanner'
+                        mkdir -p .scannerwork && chmod 777 .scannerwork
 
-                        sh """
-                            set -e
-
-                            . venv/bin/activate
-
-                            export PYTHONPATH=\$(pwd)
-                            export TEST_ENV=true
-
-                            echo "========================="
-                            echo "SONAR ANALYSIS"
-                            echo "========================="
-
-                            ${scannerHome}/bin/sonar-scanner \\
-                              -Dsonar.projectKey=${SONAR_PROJECT_KEY} \\
-                              -Dsonar.sources=app \\
-                              -Dsonar.tests=tests \\
-                              -Dsonar.python.version=3 \\
-                              -Dsonar.host.url=$SONAR_HOST_URL \\
-                              -Dsonar.login=$SONAR_AUTH_TOKEN \\
-                              -Dsonar.python.coverage.reportPaths=coverage.xml \\
-                              -Dsonar.coverage.exclusions=tests/**,venv/**,__pycache__/**,.pytest_cache/** \\
-                              -Dsonar.cpd.exclusions=tests/**
-
-                            echo "========================="
-                            echo "SONAR FINALIZADO"
-                            echo "========================="
-                        """
-                    }
+                        docker run --rm \
+                          -e SONAR_HOST_URL="$SONAR_HOST_URL" \
+                          -e SONAR_TOKEN="$SONAR_AUTH_TOKEN" \
+                          -v "$(pwd):$(pwd)" \
+                          -w "$(pwd)" \
+                          sonarsource/sonar-scanner-cli \
+                          -Dsonar.working.directory="$(pwd)/.scannerwork"
+                    '''
                 }
             }
         }
