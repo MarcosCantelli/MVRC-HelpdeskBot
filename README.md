@@ -82,44 +82,40 @@ python -m app.bot.bot
 
 ## Docker / Raspberry Pi
 
-The project already includes `Dockerfile.api` and `Dockerfile.bot` prepared for lightweight environments like Raspberry Pi.
-
-### Using Docker Compose
-
 ```bash
-docker compose build
-docker compose up -d
+cp app/.env.example runtime.env   # fill in the values; never commit this file
+docker compose up -d --build
 ```
 
-### Raspberry Pi environment variables
-
-Set them in a `.env` file or in Docker Compose environment:
-
-- `DATABASE_URL`
-- `TELEGRAM_TOKEN`
-- `TELEGRAM_CHAT_ID`
-- `ADMIN_IDS`
-- `ADMIN_CHAT_ID` (for the bot container if needed)
+The API is published only on `127.0.0.1:5000`.
 
 ## Jenkins pipeline
 
-The pipeline should create a venv, install dependencies, and run tests with coverage:
+The `Jenkinsfile` uses blocks from a shared library (`shared-lib`).
 
-```bash
-python3 -m venv venv
-. venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-pip install pytest pytest-cov pytest-asyncio
-export PYTHONPATH=$(pwd)
-export TEST_ENV=true
-pytest --cov=app --cov-report=xml:coverage.xml
-```
+| Stage | Every branch | `main` only |
+|---|---|---|
+| Unit tests with coverage | yes | |
+| Trivy (source and ARM v7 images) | yes | |
+| SonarQube with quality gate | yes | |
+| OWASP ZAP baseline against a throwaway API container | yes | |
+| Push to GHCR and direct deploy to the Raspberry Pi | | yes |
+| GitHub release `X.Y.Z` (same tag as the images) | | yes |
+
+The deploy rolls back to the previous image if `/health` does not answer.
 
 ## Tests
 
-- The database uses `TEST_ENV=true` to enable `sqlite:///:memory:` during tests.
-- The full suite currently passes with `90 passed`.
+```bash
+pip install -r requirements-dev.txt
+TEST_ENV=true pytest --cov=app
+```
+
+## Security notes and known limitations
+
+- The API has no authentication of its own: admin actions trust the ID sent in the request. Keep it bound to localhost and the internal Docker network. Do not expose it to the internet.
+- The API runs on the Flask built-in server.
+- Ticket codes are derived from the row count, so simultaneous creations can collide.
 
 ## Notes
 

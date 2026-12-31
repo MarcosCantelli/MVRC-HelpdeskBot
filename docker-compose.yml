@@ -1,28 +1,41 @@
-version: '3.8'
+# Nome fixo: mantém o mesmo projeto Compose de quando o deploy rodava em ~/app,
+# para o primeiro deploy novo assumir os containers que já estão no ar.
+name: app
 
 services:
   api:
-    image: mrhightech/helpdesk-api:latest
+    image: ghcr.io/marcoscantelli/helpdesk-api:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.api
     container_name: helpdesk-api
     ports:
       - "127.0.0.1:5000:5000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
+    env_file: runtime.env
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     networks:
       - helpdesk-net
 
   bot:
-    image: mrhightech/helpdesk-bot:latest
+    image: ghcr.io/marcoscantelli/helpdesk-bot:${IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
     container_name: helpdesk-bot
     depends_on:
       - api
+    env_file: runtime.env
     environment:
-      - TELEGRAM_TOKEN=${TELEGRAM_TOKEN}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
-      - API_URL=http://helpdesk-api:5000
+      API_URL: http://helpdesk-api:5000
+      # O bot fala só com a API: não precisa da senha do banco.
+      DATABASE_URL: ""
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     networks:
       - helpdesk-net
 

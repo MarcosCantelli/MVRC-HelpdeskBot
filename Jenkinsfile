@@ -1,409 +1,229 @@
-@Library('shared-lib') _
+// Esteira do MVRC-HelpdeskBot, no modelo do Crochê da Juka, com os blocos da
+// jenkins-shared-library.
+//
+// Toda branch: testes, Trivy (código e imagens), SonarQube + quality gate,
+// imagens ARM v7 e OWASP ZAP contra a API do próprio build.
+// Só a main: push para o GHCR, deploy direto no Raspberry Pi (o único
+// ambiente, sem aprovação manual) e release X.Y.Z no GitHub (a mesma tag das
+// imagens).
+//
+// Credenciais no Jenkins: ghcr-credentials, github-pat, telegram-token-id,
+// telegram-admin-id, supabase-db-url.
+//
+// Uma vez, antes do primeiro deploy:
+//   sudo -u jenkins ssh-keyscan -H 192.168.31.229 >> /var/lib/jenkins/.ssh/known_hosts
+//   (no Raspberry) sudo install -d -o mvrc -g mvrc -m 750 /opt/helpdeskbot
+@Library('shared-lib@DEV') _
+
+@groovy.transform.Field
+List IMAGENS = ['ghcr.io/marcoscantelli/helpdesk-api', 'ghcr.io/marcoscantelli/helpdesk-bot']
+
+@groovy.transform.Field
+String GITHUB_REPO = 'MarcosCantelli/MVRC-HelpdeskBot'
+
+def bindingsDoDeploy() {
+    return [
+        string(credentialsId: 'telegram-token-id', variable: 'TELEGRAM_TOKEN'),
+        string(credentialsId: 'telegram-admin-id', variable: 'TELEGRAM_CHAT_ID'),
+        string(credentialsId: 'supabase-db-url', variable: 'DATABASE_URL')
+    ]
+}
 
 pipeline {
-
     agent any
-
-    options {
-        timeout(time: 30, unit: 'MINUTES')
-        timestamps()
-
-        buildDiscarder(
-            logRotator(
-                numToKeepStr: '15',
-                daysToKeepStr: '15'
-            )
-        )
-    }
 
     triggers {
         githubPush()
-        pollSCM('H/5 * * * *')
+        pollSCM('H/2 * * * *')
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        // Compilar para ARM sob emulação é lento.
+        timeout(time: 60, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '15', daysToKeepStr: '15'))
     }
 
     environment {
-
-        // =========================
-        // DOCKER
-        // =========================
-        DOCKER_IMAGE_API = 'mrhightech/helpdesk-api'
-        DOCKER_IMAGE_BOT = 'mrhightech/helpdesk-bot'
-
-        // =========================
-        // VM
-        // =========================
-        VM_IP   = '192.168.31.229'
-        VM_USER = 'mvrc'
-        SSH_KEY = '/var/lib/jenkins/.ssh/ansible_key'
-
-        // =========================
-        // GIT
-        // =========================
-        REPO_URL = 'https://github.com/MarcosCantelli/MVRC-HelpdeskBot.git'
-        APP_DIR  = 'app'
-        BRANCH   = 'main'
-
-        // =========================
-        // SONAR
-        // =========================
-        PROJECT_TYPE = 'python'
-        SONAR_PROJECT_KEY = 'helpdesk-bot'
-        SONAR_HOST_URL = 'http://192.168.31.232:9000'
+        RASPBERRY_HOST = '192.168.31.229'
+        IMAGE_TAG = pipelineUtils.imageTag(env.BRANCH_NAME, env.BUILD_NUMBER)
     }
 
     stages {
 
-        // =========================
-        // CHECKOUT
-        // =========================
         stage('Checkout') {
-
             steps {
-
-                checkout scm
-            }
-        }
-
-        // =========================
-        // BUILD + TEST
-        // =========================
-        stage('Build & Test') {
-
-            steps {
-
-                sh '''
-                    set -e
-
-                    echo "========================="
-                    echo "CRIANDO VENV"
-                    echo "========================="
-
-                    python3 -m venv venv
-
-                    . venv/bin/activate
-
-                    echo "========================="
-                    echo "ATUALIZANDO PIP"
-                    echo "========================="
-
-                    pip install --upgrade pip
-
-                    echo "========================="
-                    echo "INSTALANDO DEPENDÊNCIAS"
-                    echo "========================="
-
-                    pip install -r requirements.txt
-
-                    echo "========================="
-                    echo "INSTALANDO DEPENDÊNCIAS TESTE"
-                    echo "========================="
-
-                    pip install pytest pytest-cov pytest-asyncio
-
-                    echo "========================="
-                    echo "CONFIGURANDO AMBIENTE TESTE"
-                    echo "========================="
-
-                    export PYTHONPATH=$(pwd)
-                    export TEST_ENV=true
-
-                    echo "========================="
-                    echo "RODANDO TESTES"
-                    echo "========================="
-
-                    pytest \
-                      --cov=app \
-                      --cov-report=xml:coverage.xml
-
-                    echo "========================="
-                    echo "TESTES FINALIZADOS"
-                    echo "========================="
-                '''
-            }
-        }
-
-        // =========================
-        // SONARQUBE
-        // =========================
-        stage('Code Analysis (SonarQube)') {
-
-            steps {
-
-                withSonarQubeEnv('SonarQube') {
-
-                    // Scanner via Docker (mesma imagem da shared-lib): traz o
-                    // Java que o servidor exige. Montado no mesmo caminho do
-                    // workspace para os caminhos do coverage.xml baterem.
-                    // Demais opções vêm do sonar-project.properties.
-                    sh '''
-                        set -e
-
-                        mkdir -p .scannerwork && chmod 777 .scannerwork
-
-                        docker run --rm \
-                          -e SONAR_HOST_URL="$SONAR_HOST_URL" \
-                          -e SONAR_TOKEN="$SONAR_AUTH_TOKEN" \
-                          -v "$(pwd):$(pwd)" \
-                          -w "$(pwd)" \
-                          sonarsource/sonar-scanner-cli \
-                          -Dsonar.working.directory="$(pwd)/.scannerwork"
-                    '''
+                script {
+                    def scmVars = checkout scm
+                    // Job multibranch define BRANCH_NAME; job simples, só GIT_BRANCH.
+                    env.BRANCH = env.BRANCH_NAME ?: (scmVars.GIT_BRANCH ?: '').replaceFirst(/^origin\//, '')
+                    env.COMMIT = scmVars.GIT_COMMIT
+                    pipelineUtils.logCheckout()
+                    pipelineUtils.checkAgentDisk()
                 }
             }
         }
 
-        // =========================
-        // QUALITY GATE
-        // =========================
-        // NÃO BLOQUEIA PIPELINE
-        // Apenas exibe resultado
-        // =========================
-        stage('Quality Gate') {
-
+        stage('Conferir credenciais do deploy') {
+            when { expression { env.BRANCH == 'main' } }
             steps {
+                script { pipelineUtils.checkCredentials(bindingsDoDeploy(), 'deploy no Raspberry') }
+            }
+        }
 
+        stage('Testes unitários') {
+            steps {
                 script {
+                    devopsPipeline.runTestCommand(
+                        path: '.',
+                        install: 'python3 -m venv venv && . venv/bin/activate && pip install -q --upgrade pip && pip install -q -r requirements-dev.txt',
+                        command: '. venv/bin/activate && TEST_ENV=true python -m pytest --cov=app --cov-report=xml:coverage.xml --junitxml=junit.xml',
+                        junit: 'junit.xml',
+                        timeoutMinutes: 12)
+                }
+            }
+        }
 
-                    timeout(time: 5, unit: 'MINUTES') {
+        stage('Trivy: código') {
+            steps {
+                script {
+                    env.PROJECT_PATH = '.'
+                    devopsPipeline.trivyScan()
+                }
+            }
+        }
 
-                        def qualitygate = waitForQualityGate abortPipeline: false
+        // devopsPipeline.sonarAnalysis() usa sonar.sources=., que conflita com a
+        // pasta tests/ deste projeto: o scanner roda aqui e o gate é o da lib.
+        stage('SonarQube') {
+            steps {
+                script {
+                    env.PROJECT_PATH = '.'
+                    withSonarQubeEnv('SonarQube') {
+                        sh '''
+                            set -e
+                            mkdir -p .scannerwork && chmod 777 .scannerwork
+                            docker run --rm \
+                              -e SONAR_HOST_URL="$SONAR_HOST_URL" \
+                              -e SONAR_TOKEN="$SONAR_AUTH_TOKEN" \
+                              -v "$(pwd):$(pwd)" \
+                              -w "$(pwd)" \
+                              sonarsource/sonar-scanner-cli \
+                              -Dsonar.working.directory="$(pwd)/.scannerwork"
+                        '''
+                    }
+                    devopsPipeline.qualityGate()
+                }
+            }
+        }
 
-                        echo "========================="
-                        echo "QUALITY GATE: ${qualitygate.status}"
-                        echo "========================="
-
-                        if (qualitygate.status != 'OK') {
-
-                            echo "⚠️ Quality Gate com falhas, mas deploy continuará."
-                        }
+        stage('Build das imagens (ARM v7)') {
+            steps {
+                sh 'docker run --privileged --rm tonistiigi/binfmt --install arm'
+                script {
+                    // O Raspberry é ARM v7; o builder "default" deixa a imagem
+                    // no Docker local, para o Trivy e o ZAP antes do push.
+                    withEnv(['DOCKER_DEFAULT_PLATFORM=linux/arm/v7', 'DOCKER_BUILDKIT=1', 'BUILDX_BUILDER=default']) {
+                        dockerImage.build(image: IMAGENS[0], tag: env.IMAGE_TAG, context: '.',
+                            dockerfile: 'Dockerfile.api', cacheBustArg: 'APT_UPGRADE_EM')
+                        dockerImage.build(image: IMAGENS[1], tag: env.IMAGE_TAG, context: '.',
+                            dockerfile: 'Dockerfile.bot', cacheBustArg: 'APT_UPGRADE_EM')
                     }
                 }
             }
         }
 
-        // =========================
-        // LIMPEZA DOCKER
-        // =========================
-        stage('Docker Cleanup') {
-
+        stage('Trivy: imagens') {
             steps {
-
-                sh '''
-                    set +e
-
-                    echo "========================="
-                    echo "LIMPANDO CACHE DOCKER"
-                    echo "========================="
-
-                    docker system prune -af --volumes || true
-
-                    docker builder prune -af || true
-
-                    echo "========================="
-                    echo "LIMPEZA FINALIZADA"
-                    echo "========================="
-                '''
-            }
-        }
-
-        // =========================
-        // DOCKER BUILDX
-        // =========================
-        stage('Docker Buildx Setup') {
-
-            steps {
-
-                sh '''
-                    set -e
-
-                    echo "========================="
-                    echo "CONFIGURANDO BUILDX"
-                    echo "========================="
-
-                    docker run --privileged --rm tonistiigi/binfmt --install all
-
-                    docker buildx rm multiarch_builder || true
-
-                    docker buildx create \
-                      --name multiarch_builder \
-                      --driver docker-container \
-                      --use
-
-                    docker buildx inspect --bootstrap
-                '''
-            }
-        }
-
-        // =========================
-        // DOCKER BUILD + PUSH
-        // =========================
-        stage('Docker Build & Push (ARM)') {
-
-            steps {
-
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-creds',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_PASS'
-                    )
-                ]) {
-
-                    sh '''
-                        set -e
-
-                        echo "========================="
-                        echo "DOCKER LOGIN"
-                        echo "========================="
-
-                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
-
-                        echo "========================="
-                        echo "BUILD API"
-                        echo "========================="
-
-                        docker buildx build \
-                          --platform linux/arm/v7 \
-                          -f Dockerfile.api \
-                          -t $DOCKER_IMAGE_API:latest \
-                          --push .
-
-                        echo "========================="
-                        echo "BUILD BOT"
-                        echo "========================="
-
-                        docker buildx build \
-                          --platform linux/arm/v7 \
-                          -f Dockerfile.bot \
-                          -t $DOCKER_IMAGE_BOT:latest \
-                          --push .
-
-                        echo "========================="
-                        echo "PUSH FINALIZADO"
-                        echo "========================="
-                    '''
+                script {
+                    dockerImage.scan(images: [IMAGENS[0] + ':' + env.IMAGE_TAG, IMAGENS[1] + ':' + env.IMAGE_TAG])
                 }
             }
         }
 
-        // =========================
-        // DEPLOY
-        // =========================
-        stage('Deploy (Raspberry - Docker Compose)') {
-
+        // DAST contra um container descartável do próprio build, com SQLite:
+        // roda antes do deploy e não toca no banco nem no Raspberry.
+        stage('OWASP ZAP: DAST') {
             steps {
+                script {
+                    env.ZAP_ALVO = "helpdesk-zap-${env.BUILD_NUMBER}"
+                    env.ZAP_IMAGEM = IMAGENS[0] + ':' + env.IMAGE_TAG
+                    try {
+                        sh 'docker run -d --name "$ZAP_ALVO" --platform linux/arm/v7 -e DATABASE_URL=sqlite:////tmp/zap.db "$ZAP_IMAGEM"'
+                        String ip = sh(returnStdout: true,
+                            script: 'docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}" "$ZAP_ALVO"').trim()
+                        pipelineUtils.waitForHttp(url: "http://${ip}:5000/health", label: 'API de teste', attempts: 36)
+                        devopsPipeline.owaspZapScan("http://${ip}:5000/health")
+                    } finally {
+                        sh 'docker rm -f "$ZAP_ALVO" > /dev/null 2>&1 || true'
+                    }
+                }
+            }
+        }
 
-                withCredentials([
+        stage('Número da versão (release)') {
+            when { expression { env.BRANCH == 'main' } }
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    script { env.VERSAO_RELEASE = githubRelease.next(repo: GITHUB_REPO) }
+                    echo "Versão desta release: ${env.VERSAO_RELEASE}"
+                }
+            }
+        }
 
-                    string(
-                        credentialsId: 'telegram-token-id',
-                        variable: 'TELEGRAM_TOKEN'
-                    ),
+        stage('Push para GHCR') {
+            when { expression { env.BRANCH == 'main' } }
+            steps {
+                script { dockerImage.push(images: IMAGENS, tag: env.IMAGE_TAG, extraTags: [env.VERSAO_RELEASE]) }
+            }
+        }
 
-                    string(
-                        credentialsId: 'telegram-admin-id',
-                        variable: 'ADMIN_CHAT_ID'
-                    ),
+        stage('Deploy no Raspberry Pi') {
+            when { expression { env.BRANCH == 'main' } }
+            steps {
+                script {
+                    composeDeploy.deploy(
+                        // A lib exige um rótulo de ambiente; aqui só existe o Raspberry.
+                        targetEnv: 'RASPBERRY',
+                        host: env.RASPBERRY_HOST,
+                        appDir: '/opt/helpdeskbot',
+                        composeFile: 'docker-compose.yml',
+                        credentials: bindingsDoDeploy(),
+                        envFile: [TELEGRAM_TOKEN: null, TELEGRAM_CHAT_ID: null, DATABASE_URL: null],
+                        // O banco é uma DATABASE_URL só; o teste da lib espera DB_*.
+                        dbCheck: false,
+                        stopBeforeDbCheck: false,
+                        mainService: 'api',
+                        tailServices: ['bot'],
+                        healthUrls: ['http://127.0.0.1:5000/health'])
+                }
+            }
+        }
 
-                    string(
-                        credentialsId: 'supabase-db-url',
-                        variable: 'DATABASE_URL'
-                    )
-
-                ]) {
-
-                    sh '''
-                        set -e
-
-                        echo "========================="
-                        echo "INICIANDO DEPLOY"
-                        echo "========================="
-
-                        ssh -i "$SSH_KEY" \
-                            -o StrictHostKeyChecking=no \
-                            "$VM_USER@$VM_IP" << EOF
-
-set -e
-
-echo "========================="
-echo "ATUALIZANDO REPOSITÓRIO"
-echo "========================="
-
-if [ ! -d "$APP_DIR" ]; then
-    git clone -b $BRANCH $REPO_URL $APP_DIR
-fi
-
-cd $APP_DIR
-
-git checkout $BRANCH
-git pull origin $BRANCH
-
-echo "========================="
-echo "CRIANDO .ENV"
-echo "========================="
-
-cat > .env <<EOL
-TELEGRAM_TOKEN=$TELEGRAM_TOKEN
-TELEGRAM_CHAT_ID=$ADMIN_CHAT_ID
-DATABASE_URL=$DATABASE_URL
-EOL
-
-echo "========================="
-echo "DOCKER PULL"
-echo "========================="
-
-docker pull $DOCKER_IMAGE_API:latest
-docker pull $DOCKER_IMAGE_BOT:latest
-
-echo "========================="
-echo "RECRIANDO STACK"
-echo "========================="
-
-docker compose down --remove-orphans || true
-
-docker compose pull
-
-docker compose up -d --force-recreate
-
-echo "========================="
-echo "LIMPANDO IMAGENS ANTIGAS"
-echo "========================="
-
-docker image prune -af || true
-
-echo "========================="
-echo "DEPLOY FINALIZADO"
-echo "========================="
-
-EOF
-                    '''
+        // Só chega aqui se o deploy terminou saudável.
+        stage('Release no GitHub') {
+            when { expression { env.BRANCH == 'main' } }
+            steps {
+                script {
+                    if (!env.VERSAO_RELEASE) {
+                        unstable('Sem número de versão: crie a release no GitHub à mão.')
+                    } else {
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                            githubRelease.create(repo: GITHUB_REPO, version: env.VERSAO_RELEASE, commit: env.COMMIT,
+                                body: 'Imagens no GHCR: helpdesk-api:{versao} e helpdesk-bot:{versao}.\n\n')
+                        }
+                    }
                 }
             }
         }
     }
 
-    // =========================
-    // POST
-    // =========================
     post {
-
         always {
-
-            echo "========================="
-            echo "LIMPANDO WORKSPACE"
-            echo "========================="
-
+            // Só as imagens deste build: nada de "system prune" num Jenkins compartilhado.
+            script { dockerImage.cleanup(images: IMAGENS, tags: [env.IMAGE_TAG, env.VERSAO_RELEASE]) }
             cleanWs()
-        }
-
-        success {
-
-            echo "✅ PIPELINE EXECUTADO COM SUCESSO"
-        }
-
-        failure {
-
-            echo "❌ PIPELINE FALHOU"
         }
     }
 }
