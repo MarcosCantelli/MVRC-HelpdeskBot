@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 
 load_dotenv()
 
-app = Flask(__name__)
+# CSRF não se aplica: a API não usa cookie nem sessão, só lê corpo
+# application/json e não libera CORS, então um site de terceiros não consegue
+# forjar a chamada pelo navegador.
+app = Flask(__name__)  # NOSONAR
 
 
 def utcnow():
@@ -347,7 +350,9 @@ if __name__ == "__main__":
     init_db()
 
     app.run(
-        host="0.0.0.0",
+        # Só a própria máquina, por padrão. No container, o Dockerfile.api
+        # define API_HOST para o bot e a porta publicada alcançarem a API.
+        host=os.getenv("API_HOST", "127.0.0.1"),
         port=5000,
         debug=False
     )

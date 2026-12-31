@@ -29,6 +29,9 @@ ENV PATH="/venv/bin:$PATH" PYTHONUNBUFFERED=1
 
 USER appuser
 
+# Dentro do container; o Compose publica a porta só em 127.0.0.1 no host.
+ENV API_HOST=0.0.0.0
+
 EXPOSE 5000
 
 CMD ["python", "-m", "app.api.app"]
