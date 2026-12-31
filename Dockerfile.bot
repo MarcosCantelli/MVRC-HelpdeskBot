@@ -1,24 +1,32 @@
-FROM python:3.10-slim-bookworm
+# Estágio 1: compila as dependências. Os compiladores não vão para a imagem final.
+FROM python:3.12-slim-bookworm AS build
 
-RUN apt-get update && apt-get install -y \
-    gcc \
-    g++ \
-    build-essential \
-    libpq-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ libpq-dev \
     && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN python -m venv /venv \
+    && /venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /venv/bin/pip install --no-cache-dir -r requirements.txt \
+    && /venv/bin/pip uninstall -y pip
+
+# Estágio 2: só o necessário para rodar.
+FROM python:3.12-slim-bookworm
+
+# Muda a cada build (esteira) para o "apt-get upgrade" não sair do cache.
+ARG APT_UPGRADE_EM=manual
+RUN echo "$APT_UPGRADE_EM" && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends libpq5 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip uninstall -y pip setuptools wheel
 
 RUN addgroup --system appgroup && adduser --system appuser --ingroup appgroup
 
 WORKDIR /app
-
-COPY requirements.txt .
-
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
-
-COPY . .
+COPY --from=build /venv /venv
+COPY app ./app
+ENV PATH="/venv/bin:$PATH" PYTHONUNBUFFERED=1
 
 USER appuser
 
-# 🔥 CORREÇÃO AQUI
 CMD ["python", "-m", "app.bot.bot"]

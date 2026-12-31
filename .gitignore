@@ -14,5 +14,8 @@ coverage.xml
 # Banco local
 *.db
 
-# Docker
-.dockerignore
+# Esteira
+runtime.env
+junit.xml
+.scannerwork/
+.devops-lib/

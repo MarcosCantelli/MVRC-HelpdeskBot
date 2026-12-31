@@ -9,6 +9,7 @@ from telegram.ext import (
 )
 import requests
 import os
+from functools import partial
 
 load_dotenv(find_dotenv())
 
@@ -18,6 +19,8 @@ API_URL = os.getenv(
     "http://helpdesk-api:5000"
 ).rstrip("/")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+# Sem timeout, uma API travada congela o bot inteiro.
+HTTP_TIMEOUT = 5
 
 def normalize_admin_values(value):
     if not value:
@@ -348,7 +351,7 @@ def enviar_ticket(payload, request_func=None):
 # =========================
 
 def listar_tickets(request_func=None):
-    request_func = request_func or requests.get
+    request_func = request_func or partial(requests.get, timeout=HTTP_TIMEOUT)
 
     try:
         response = request_func(
@@ -365,7 +368,7 @@ def listar_tickets(request_func=None):
 
 
 def buscar_ticket_por_codigo(ticket_code, request_func=None):
-    request_func = request_func or requests.get
+    request_func = request_func or partial(requests.get, timeout=HTTP_TIMEOUT)
 
     try:
         response = request_func(f"{API_URL}/ticket/{ticket_code}")
@@ -377,7 +380,7 @@ def buscar_ticket_por_codigo(ticket_code, request_func=None):
 
 
 def buscar_ticket_por_id(ticket_id, request_func=None):
-    request_func = request_func or requests.get
+    request_func = request_func or partial(requests.get, timeout=HTTP_TIMEOUT)
     try:
         tickets = listar_tickets(request_func=request_func)
         for ticket in tickets:
@@ -389,7 +392,7 @@ def buscar_ticket_por_id(ticket_id, request_func=None):
 
 
 def fechar_ticket(ticket_id, admin, request_func=None):
-    request_func = request_func or requests.post
+    request_func = request_func or partial(requests.post, timeout=HTTP_TIMEOUT)
 
     try:
         response = request_func(
@@ -462,7 +465,7 @@ async def listar_chamados_status_admin(update, context, status=None):
 
 async def consultar_ticket_admin(update, context, ticket_code):
     try:
-        response = requests.get(f"{API_URL}/ticket/{ticket_code}")
+        response = requests.get(f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
         if response.status_code == 200:
             ticket = response.json()
 
@@ -517,7 +520,8 @@ async def alterar_status_ticket(update, context, ticket_id, status):
     try:
         response = requests.patch(
             f"{API_URL}/ticket/{ticket_id}/status",
-            json={"status": status, "admin": get_user_id(update)}
+            json={"status": status, "admin": get_user_id(update)},
+            timeout=HTTP_TIMEOUT
         )
         if response.status_code == 200:
             ticket = context.user_data.get("ticket_atual")
@@ -537,7 +541,8 @@ async def alterar_status_ticket(update, context, ticket_id, status):
                 f"❌ Erro ao alterar status (HTTP {response.status_code}). {erro_detalhe}"
             )
     except Exception as e:
-        await update.message.reply_text(f"Erro ao alterar status: {e}")
+        print(f"[BOT] alterar_status_ticket: {type(e).__name__}")
+        await update.message.reply_text("Erro ao alterar status.")
 
 
 async def adicionar_observacao_admin(update, context, observacao):
@@ -549,7 +554,8 @@ async def adicionar_observacao_admin(update, context, observacao):
     try:
         response = requests.post(
             f"{API_URL}/ticket/{ticket['id']}/note",
-            json={"note": observacao, "admin": get_user_id(update), "author_label": "Suporte"}
+            json={"note": observacao, "admin": get_user_id(update), "author_label": "Suporte"},
+            timeout=HTTP_TIMEOUT
         )
         if response.status_code == 200:
             await update.message.reply_text("Observação adicionada.")
@@ -564,7 +570,8 @@ async def adicionar_observacao_admin(update, context, observacao):
                 f"❌ Erro ao adicionar observação (HTTP {response.status_code}). {erro_detalhe}"
             )
     except Exception as e:
-        await update.message.reply_text(f"Erro ao adicionar observação: {e}")
+        print(f"[BOT] adicionar_observacao_admin: {type(e).__name__}")
+        await update.message.reply_text("Erro ao adicionar observação.")
 
 
 # =========================
@@ -604,7 +611,7 @@ async def listar_meus_chamados(update, context):
 
 async def consultar_ticket_usuario(update, context, ticket_code):
     try:
-        response = requests.get(f"{API_URL}/ticket/{ticket_code}")
+        response = requests.get(f"{API_URL}/ticket/{ticket_code}", timeout=HTTP_TIMEOUT)
         if response.status_code != 200:
             await update.message.reply_text("Ticket não encontrado.")
             return
@@ -650,7 +657,8 @@ async def adicionar_observacao_usuario(update, context, observacao):
                 "chat_id": get_chat_id(update),
                 "note": observacao,
                 "author_label": get_user(update),
-            }
+            },
+            timeout=HTTP_TIMEOUT
         )
         if response.status_code == 200:
             await update.message.reply_text("Observação adicionada.")
@@ -722,7 +730,7 @@ def notificar_telegram(user, ticket_code, summary=None, request_func=None):
 
         return True
     except Exception as e:
-        print(f"[BOT] notificar_telegram: EXCEPTION: {e}")
+        print(f"[BOT] notificar_telegram: EXCEPTION: {type(e).__name__}")
         return None
 
 
@@ -759,7 +767,7 @@ def notificar_cliente_fechamento(ticket, request_func=None):
 
         return True
     except Exception as e:
-        print(f"[BOT] notificar_cliente_fechamento: EXCEPTION: {e}")
+        print(f"[BOT] notificar_cliente_fechamento: EXCEPTION: {type(e).__name__}")
         return None
 
 
@@ -808,10 +816,10 @@ async def criar_ticket(update, user, context):
             )
 
     except Exception as e:
-        print(f"[BOT] EXCEPTION: {e}")
+        print(f"[BOT] criar_ticket: {type(e).__name__}")
 
         await update.message.reply_text(
-            f"❌ Erro interno: {str(e)}"
+            "❌ Erro interno. Tente novamente em instantes."
         )
 
 # =========================
@@ -882,7 +890,7 @@ def run_bot(token=None):
         if not is_admin(update):
             await update.message.reply_text(
                 "❌ Acesso negado. Você não está configurado como admin. "
-                "Use /debug para ver seu ID e os admins configurados."
+                "Use /debug para ver seu ID."
             )
             return
 
@@ -892,7 +900,7 @@ def run_bot(token=None):
         if not is_admin(update):
             await update.message.reply_text(
                 "❌ Acesso negado. Você não está configurado como admin. "
-                "Use /debug para ver seu ID e os admins configurados."
+                "Use /debug para ver seu ID."
             )
             return
 
@@ -961,22 +969,11 @@ def run_bot(token=None):
         await update.message.reply_text(f"✅ Ticket {ticket_ref} encerrado.")
 
     async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        user_id = get_user_id(update)
-        admin_ids = get_admin_ids()
-        is_admin_flag = is_admin(update)
-
-        msg = f"🔍 **Debug Info**\n\n"
-        msg += f"👤 Seu ID: `{user_id}`\n"
-        msg += f"🔑 IDs de admin configurados: `{', '.join(admin_ids) if admin_ids else 'nenhum'}`\n"
-        msg += f"📌 TELEGRAM_CHAT_ID: `{os.getenv('TELEGRAM_CHAT_ID', '') or 'não configurado'}`\n"
-        msg += f"📌 ADMIN_CHAT_ID: `{os.getenv('ADMIN_CHAT_ID', '') or 'não configurado'}`\n"
-        msg += f"✅ Você é admin? {is_admin_flag}\n\n"
-        msg += (
-            "Se você deveria ser admin, copie seu ID e configure uma das variáveis de ambiente:\n"
-            "`ADMIN_IDS`, `TELEGRAM_ADMIN_ID`, `telegram-admin-id`, `ADMIN_CHAT_ID` ou `TELEGRAM_CHAT_ID`.\n"
+        # Aberto a qualquer usuário: mostra só os dados de quem perguntou.
+        await update.message.reply_text(
+            f"Seu ID: {get_user_id(update)}\n"
+            f"Você é admin? {is_admin(update)}"
         )
-
-        await update.message.reply_text(msg)
 
     async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = update.message.text or ""

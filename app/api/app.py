@@ -206,7 +206,7 @@ def close_ticket(ticket_id):
     admin_id = str(data.get("admin"))
 
     if admin_id not in ADMIN_IDS:
-        logger.warning(f"Tentativa de close negada para admin_id={admin_id} | ADMIN_IDS={ADMIN_IDS}")
+        logger.warning("Tentativa de close negada para admin_id=%r", admin_id)
         return {"error": "não autorizado"}, 403
 
     db = SessionLocal()
@@ -245,7 +245,7 @@ def update_ticket_status(ticket_id):
     admin_id = str(data.get("admin"))
 
     if admin_id not in ADMIN_IDS:
-        logger.warning(f"Tentativa de status negada para admin_id={admin_id} | ADMIN_IDS={ADMIN_IDS}")
+        logger.warning("Tentativa de status negada para admin_id=%r", admin_id)
         return {"error": "não autorizado"}, 403
 
     db = SessionLocal()
@@ -287,8 +287,11 @@ def add_ticket_note(ticket_id):
     admin_id = str(data.get("admin"))
     note = data.get("note")
 
-    if admin_id not in ADMIN_IDS:
-        logger.warning(f"Tentativa de nota negada para admin_id={admin_id} | ADMIN_IDS={ADMIN_IDS}")
+    is_admin = admin_id in ADMIN_IDS
+    chat_id = str(data.get("chat_id") or "")
+
+    if not is_admin and not chat_id:
+        logger.warning("Tentativa de nota sem identificação")
         return {"error": "não autorizado"}, 403
 
     if not note:
@@ -301,6 +304,11 @@ def add_ticket_note(ticket_id):
 
         if not ticket:
             return {"error": "not found"}, 404
+
+        # Quem não é admin só comenta no próprio chamado.
+        if not is_admin and chat_id != str(ticket.chat_id):
+            logger.warning("Tentativa de nota em chamado de outra pessoa")
+            return {"error": "não autorizado"}, 403
 
         existing_notes = ticket.admin_notes or ""
         if existing_notes:
